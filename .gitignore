@@ -1,0 +1,60 @@
+# Medical data, raw samples, and derived local outputs (NEVER commit)
+lunglens-samples/
+derived/
+samples/
+*.nii
+*.nii.gz
+*.dcm
+*.dicom
+*.nrrd
+*.mha
+*.mhd
+*.raw
+*.npz
+*.npy
+
+# Model checkpoints and training artifacts
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+*secret*
+*token*.json
+*credential*.json
+*.pem
+*.key
+
+# Diagnostic / metadata dumps that may contain PII
+*-debug.json
+*-audit.json
+*-inventory.json
+*.local.json
+
+# Python virtualenvs & caches
+converter/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Vite build outputs
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/

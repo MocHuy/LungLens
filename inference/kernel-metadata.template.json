@@ -1,0 +1,13 @@
+{
+  "id": "OWNER/08-lunglens",
+  "title": "08 — LungLens",
+  "code_file": "08-lunglens-inference.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}
