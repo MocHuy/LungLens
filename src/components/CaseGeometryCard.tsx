@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { ActiveCase, Affine4x4, GeometryReport } from '../types';
+import { useModalAccessibility } from '../hooks/useModalAccessibility';
 
 function formatMatrix(m: Affine4x4): string {
   return m
@@ -77,6 +78,7 @@ interface GeometryDetailsModalProps {
 }
 
 export const GeometryDetailsModal: React.FC<GeometryDetailsModalProps> = ({ activeCase, onClose }) => {
+  const { dialogRef, titleId } = useModalAccessibility(onClose);
   const activePred = activeCase.predictions.find((p) => p.id === activeCase.activePredictionId) ?? null;
   const reports: Array<{ title: string; report: GeometryReport; targetAffine: Affine4x4 }> = [];
   if (activeCase.gt && activeCase.gtGeometry) {
@@ -104,10 +106,10 @@ export const GeometryDetailsModal: React.FC<GeometryDetailsModalProps> = ({ acti
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-lunglens-modal onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>Kiểm định hình học &amp; Affine (RAS+ mm)</h2>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <h2 id={titleId}>Kiểm định hình học &amp; Affine (RAS+ mm)</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng chi tiết lưới" title="Đóng">
             <X size={13} />
           </button>
         </div>

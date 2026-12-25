@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import type { MaskConversionChoice, PendingMaskInput } from '../types';
 import { MODEL_PRESETS } from '../core/modelPresets';
+import { useModalAccessibility } from '../hooks/useModalAccessibility';
 
 interface MaskConversionPromptProps {
   pending: PendingMaskInput;
@@ -10,6 +11,7 @@ interface MaskConversionPromptProps {
 }
 
 export const MaskConversionPrompt: React.FC<MaskConversionPromptProps> = ({ pending, onConfirm, onDismiss }) => {
+  const { dialogRef, titleId } = useModalAccessibility(() => onDismiss(pending.id));
   const isProb = pending.classification.kind === 'probability';
   const nonZeroLabels = useMemo(
     () => pending.classification.uniqueLabels.filter((v) => v !== 0),
@@ -32,13 +34,13 @@ export const MaskConversionPrompt: React.FC<MaskConversionPromptProps> = ({ pend
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-dialog modal-dialog-sm" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-dialog modal-dialog-sm" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-lunglens-modal onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>
+          <h2 id={titleId}>
             <AlertCircle size={16} color="#b45309" />
             Xác nhận chuyển đổi sang mask nhị phân
           </h2>
-          <button type="button" className="icon-btn" onClick={() => onDismiss(pending.id)}>
+          <button type="button" className="icon-btn" onClick={() => onDismiss(pending.id)} aria-label="Bỏ qua file mask và đóng" title="Bỏ qua file">
             <X size={14} />
           </button>
         </div>

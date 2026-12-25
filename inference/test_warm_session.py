@@ -127,4 +127,63 @@ class WarmTests(unittest.TestCase):
                         self.assertFalse(result["ready"]);self.assertEqual(result["status"],"error")
                 cli.assert_not_called()
 
+    def test_retired_warm_recovery_before_new_adoption(self):
+        # A valid result from an expired worker is still recoverable; no GPU or
+        # Drive mutations. An absent/stale heartbeat or transport error stays blocked.
+        for outcome in ("output","output_no_new","terminal","stale","unreachable","bad_output"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                root=pathlib.Path(directory);samples=root/"samples";samples.mkdir();ct=samples/"lung_014.nii"
+                sha=fixture(ct)["ct_sha256"]; fake=FakeDrive();transport=transport_for(fake)
+                old_sid="a"*32;new_sid="b"*32;jid="c"*32
+                old=session_record(old_sid,ROOT_ID,"placeholder","do-student",120)
+                old.update(created_at=(utc_now()-timedelta(hours=3)).isoformat(),expires_at=(utc_now()-timedelta(hours=1)).isoformat())
+                old["folder_id"]=transport.create_session_folder(old_sid,old["expires_at"])
+                transport.write_session_manifest(old["folder_id"],old_sid,{k:v for k,v in old.items() if k!="stop_requested"})
+                hb=ready_heartbeat(old);hb.update(updated_at=old["expires_at"],expires_at=old["expires_at"],status="stopped" if outcome=="terminal" else "running")
+                fake.add({"name":"heartbeat.json","parents":[old["folder_id"]]},json.dumps(hb).encode())
+                new=session_record(new_sid,ROOT_ID,"placeholder","do-student",120)
+                new["folder_id"]=transport.create_session_folder(new_sid,new["expires_at"])
+                transport.write_session_manifest(new["folder_id"],new_sid,{k:v for k,v in new.items() if k!="stop_requested"})
+                if outcome!="output_no_new":
+                    fake.add({"name":"heartbeat.json","parents":[new["folder_id"]]},json.dumps(ready_heartbeat(new)).encode())
+                else:
+                    # Model no new session at all (delete only fake metadata).
+                    fake.records[new["folder_id"]]["trashed"]=True
+                job_folder=transport.create_job_folder(jid,old["expires_at"],session_id=old_sid)
+                ident=make_identity("lung_014",sha,"test","c"*64)
+                job={"jobId":jid,"status":"failed","caseId":"lung_014","modelId":"do-student","ctSha256":sha,
+                     "cacheKey":cache_key(ident),"kernel":"warm:"+old_sid,"phase":"warm_submitted",
+                     "needsRecovery":True,"remoteUncertain":True,"driveFolderId":job_folder}
+                if outcome in ("output","output_no_new","bad_output"):
+                    name="lung_014__do_student";out=root/(name+".nii.gz")
+                    vox=np.zeros((2,3,4),dtype=np.uint8);vox[1,1,1]=1;nib.save(nib.Nifti1Image(vox,np.eye(4)),out)
+                    meta={k:v for k,v in ident.items() if k!="ct_sha256"}
+                    meta.update(synthetic=False,job_id=jid,best_epoch=276,prediction_filename=out.name,
+                         prediction_sha256=sha_file(out) if outcome in ("output","output_no_new") else "0"*64,
+                         native_shape=[2,3,4],native_affine=np.eye(4).tolist(),positive_voxels=1)
+                    fake.add({"name":out.name,"parents":[job_folder]},out.read_bytes())
+                    fake.add({"name":name+".json","parents":[job_folder]},json.dumps(meta).encode())
+                count=fake.upload_count
+                with patch.multiple(server,WARM_SESSION=root/"session.json",JOBS=root/"jobs",CACHE=root/"cache",SAMPLES=samples,
+                     CASES={"lung_014":(sha,"test")},PREPARED={"lung_014":"c"*64},jobs={jid:job},_warm_status_memo={}), \
+                     patch.object(server,"warm_enabled",return_value=True),patch.object(server,"drive_config",return_value=((root/"unused.json",ROOT_ID),None)), \
+                     patch.object(server.DriveTransport,"from_oauth_file",return_value=transport),patch.object(server,"cli_call") as cli:
+                    save_session(server.WARM_SESSION,old);server.persist_job(job)
+                    if outcome=="unreachable":
+                        with patch.object(transport,"find_session_folder",side_effect=OSError("offline")):
+                            result=server.warm_status(force=True)
+                    else:result=server.warm_status(force=True)
+                    if outcome in ("output","output_no_new","terminal"):
+                        if outcome=="output_no_new":self.assertFalse(result["ready"]);self.assertEqual(result["status"],"prepared")
+                        else:self.assertTrue(result["ready"],result);self.assertEqual(result["sessionId"],new_sid)
+                        self.assertFalse(server.jobs[jid]["needsRecovery"])
+                        self.assertFalse(server.jobs[jid]["remoteUncertain"])
+                        self.assertEqual(server.jobs[jid]["status"],"succeeded" if outcome in ("output","output_no_new") else "failed")
+                        if outcome in ("output","output_no_new"):self.assertIsNotNone(lookup(server.CACHE,ident,ct))
+                    else:
+                        self.assertFalse(result["ready"]);self.assertEqual(result["status"],"error")
+                        self.assertTrue(server.jobs[jid]["needsRecovery"]);self.assertTrue(server.jobs[jid]["remoteUncertain"])
+                    cli.assert_not_called();self.assertEqual(fake.upload_count,count);self.assertEqual(fake.trashed,[])
+
+
 if __name__=="__main__":unittest.main()

@@ -7,7 +7,8 @@
 - Kết quả DO Base lịch sử của **một ca MSD test `lung_014`**: Dice 79,87%, IoU 66,49%; không đại diện toàn test và không phải job warm mới. Viewer hiển thị Dice/IoU trên ca hiện tại, có nguồn mask và cảnh báo fixture tổng hợp; đối chiếu benchmark cần cùng split, cả hai mask rỗng ở viewer là `—` (NB07 evaluator dùng 1.0).
 - Drive local smoke thật bằng NIfTI tổng hợp 2×3×4, 448 bytes: quyền owner-only, upload/download + checksum PASS; dọn folder smoke test vào Trash. Custom CT trên Drive/Kaggle vẫn tắt: ACL cross-notebook/R231/native-grid end-to-end chưa xác minh, chưa upload CT thật. Cache theo ca/model/checkpoint/NPZ/pipeline pin, native geometry; hit không dùng GPU, không gửi GT.
 - Repo công khai chỉ giữ một NB08 public-safe, không chứa Drive folder ID riêng hoặc OAuth credential; mapping owner lưu 0600 ngoài repo và Secret riêng khi reimport, runtime `storage.py` được tái tạo byte-for-byte với mapping gốc; fingerprint worker giữ nguyên, private notebook hiện tại không bị sửa. Dữ liệu mẫu, derived, cache, checkpoints, secrets và venv được ignore.
-- Kiểm thử cuối: TypeScript typecheck PASS, **51/51 frontend tests**, **24/24 Python tests**, production build PASS. Mock tests không phải lần chạy GPU thật. Bản hiện tại chỉ phục vụ nghiên cứu và đồ án; không dùng chẩn đoán lâm sàng.
+- Bổ sung sau kiểm thử: modal có nhãn truy cập, Escape, giữ vòng Tab và trả focus; phục hồi tác vụ warm cũ đã hết phiên qua manifest/ACL/checkpoint và kết quả đã tồn tại (không tự gửi lại); chỉ bỏ chặn khi có trạng thái terminal được xác minh, lỗi mạng/hash/quyền vẫn chặn. Kiểm thử hồi quy dùng mock.
+- Kiểm thử cuối: TypeScript typecheck PASS, **54/54 frontend tests**, **25/25 Python tests**, production build PASS. Mock tests không phải lần chạy GPU thật. Bản hiện tại chỉ phục vụ nghiên cứu và đồ án; không dùng chẩn đoán lâm sàng.
 
 
 ## Mốc đã hoàn thành — 25/12/2026 (MVP LungLens + DICOM Converter)

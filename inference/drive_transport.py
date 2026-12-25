@@ -277,6 +277,14 @@ class DriveTransport:
             if len(records)>32:raise ValueError("Quá nhiều warm sessions gần đây; không tự chọn.")
             if not token:return records
 
+    def find_session_folder(self,session_id):
+        """Exact private-root lookup, including retired sessions outside recent discovery."""
+        valid_job(session_id);self.assert_root()
+        records=self._children(self.root_id,"lunglens-session-"+session_id)
+        if len(records)!=1:raise ValueError("Thiếu hoặc trùng folder warm session cũ.")
+        fid=valid_id(records[0]["id"]);self.assert_session_folder(fid,session_id)
+        return fid
+
     def session_manifest(self,folder_id,session_id):
         self.assert_session_folder(folder_id,session_id)
         return self._read_json(folder_id,"session.json")

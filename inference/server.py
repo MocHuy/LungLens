@@ -42,6 +42,7 @@ PREPARED = {"lung_014":"cd149aedc0b9870ee131e6001e95eac5b223fd599f02eee34deb7d99
 jobs = {}
 lock = threading.Lock()
 custom_upload_lock = threading.Lock()
+retired_recovery_lock = threading.Lock()
 _warm_status_memo={}
 
 def read_local_settings():
@@ -166,6 +167,9 @@ def discover_warm(force=False):
             if manifest["worker_sha256"]!=fingerprint:
                 conflicts.append("Notebook đang chạy phiên bản worker khác.");continue
             candidates.append((manifest,heartbeat))
+        if not candidates and not conflicts:
+            # Recovery does not require starting another GPU session.
+            recover_retired_warm_jobs(transport,None,fingerprint)
         if len(candidates)>1 or (candidates and (conflicts or stale)):
             result=dict(base,status="error",reason="Có nhiều/phiên warm khác chưa xác minh; không tự chọn.")
         elif conflicts:
@@ -173,6 +177,7 @@ def discover_warm(force=False):
                         reason=conflicts[0])
         elif len(candidates)==1:
             session,heartbeat=candidates[0]
+            recover_retired_warm_jobs(transport,session["session_id"],fingerprint)
             with lock:
                 blocked=any((j.get("remoteUncertain") or j.get("needsRecovery") or j.get("status") in ("queued","running"))
                             and str(j.get("kernel","")).startswith("warm:") and j.get("kernel")!="warm:"+session["session_id"]
@@ -618,23 +623,74 @@ def warm_job_manifest(job,session):
     else: manifest.update(prepared_case_sha256=identity["prepared_case_sha256"])
     return manifest
 
-def finish_warm(jid,transport,session):
+def recover_retired_warm_jobs(transport,current_sid,fingerprint):
+    """Poll old job folders only; never requeue or clear uncertainty on missing data.
+
+    A failed local job may have produced its output before the old worker expired.
+    The old session need not still be ready. Only a verified output, explicit job
+    error, or verified terminal heartbeat can release the pending-job guard.
+    """
+    if not retired_recovery_lock.acquire(blocking=False):return
+    try:
+        with lock:
+            pending=[dict(j) for j in jobs.values() if j.get("status")=="failed"
+                and (j.get("remoteUncertain") or j.get("needsRecovery"))
+                and str(j.get("kernel","")).startswith("warm:")
+                and (current_sid is None or j.get("kernel")!="warm:"+current_sid)]
+        for job in pending:
+            try:
+                jid=job["jobId"];sid=job["kernel"].removeprefix("warm:")
+                folder=transport.find_session_folder(sid)
+                manifest=transport.session_manifest(folder,sid)
+                now=utc_now()
+                validate_session_manifest(manifest,transport.root_id,folder,sid,now)
+                if manifest["worker_sha256"]!=fingerprint:continue
+                job_folder=job["driveFolderId"]
+                transport.assert_job_folder(job_folder,jid,sid)
+                # Revalidate identity against current pinned metadata before any output adoption.
+                custom=job.get("mode")=="custom"
+                if custom:
+                    expected=make_custom_identity(job["ctSha256"],job["modelId"],custom_pin())
+                    if expected!=job["customIdentity"] or custom_key(expected)!=job["cacheKey"]:continue
+                else:
+                    expected=identity_for(job["caseId"],job["modelId"])
+                    if expected["ct_sha256"]!=job["ctSha256"] or cache_key(expected)!=job["cacheKey"]:continue
+                error=transport.job_error(job_folder,jid,sid)
+                if error:
+                    if error.get("job_id")!=jid or error.get("session_id")!=sid:continue
+                    update(jid,status="failed",phase="terminal_failed",remoteUncertain=False,needsRecovery=False,
+                           message="Warm worker phiên cũ đã xác nhận lỗi job.")
+                    continue
+                name="prediction" if custom else job["caseId"]+"__"+job["modelId"].replace("-","_")
+                if transport.output_ready(job_folder,jid,sid,name+".json"):
+                    retrieve_warm_output(jid,transport,manifest,name)
+                    continue
+                heartbeat=transport.heartbeat(folder,sid)
+                # A stale timestamp alone is not a terminal state. Terminal
+                # heartbeats may be old, but must belong to this exact worker,
+                # be within its session chronology, and have no active job.
+                if not heartbeat or heartbeat.get("status") not in ("stopped","error") or "active_job_id" not in heartbeat or heartbeat["active_job_id"] is not None:
+                    continue
+                if (heartbeat.get("session_id")!=sid or heartbeat.get("protocol_version")!=PROTOCOL_VERSION
+                    or heartbeat.get("worker_sha256")!=manifest["worker_sha256"]):continue
+                updated=parse_utc(heartbeat["updated_at"]);expiry=parse_utc(heartbeat["expires_at"])
+                created=parse_utc(manifest["created_at"])
+                if (updated<created-timedelta(seconds=15) or updated>now+timedelta(seconds=15)
+                    or expiry<=created or expiry>parse_utc(manifest["expires_at"])+timedelta(minutes=2)):continue
+                # Recheck output after observing terminal state (manifest could
+                # have been published between the first check and termination).
+                if transport.output_ready(job_folder,jid,sid,name+".json"):
+                    retrieve_warm_output(jid,transport,manifest,name)
+                else:
+                    update(jid,status="failed",phase="terminal_failed",remoteUncertain=False,needsRecovery=False,
+                           message="Warm worker phiên cũ đã dừng xác nhận; không có kết quả hoàn chỉnh.")
+            except Exception:
+                # Network/ACL/hash/geometry errors never authorize new work.
+                continue
+    finally:retired_recovery_lock.release()
+
+def retrieve_warm_output(jid,transport,session,name):
     job=job_snapshot(jid);custom=job.get("mode")=="custom";sid=session["session_id"]
-    name="prediction" if custom else job["caseId"]+"__"+job["modelId"].replace("-","_")
-    deadline=min(parse_utc(session["expires_at"])+timedelta(minutes=2),utc_now()+timedelta(hours=4))
-    while utc_now()<deadline:
-        error=transport.job_error(job["driveFolderId"],jid,sid)
-        if error:
-            if error.get("job_id")!=jid or error.get("session_id")!=sid:
-                raise RuntimeError("Warm error manifest không thuộc job; không gửi lại.")
-            update(jid,phase="terminal_failed",remoteUncertain=False,needsRecovery=False)
-            raise RuntimeError("Warm worker báo lỗi job; kiểm tra notebook 08.")
-        if transport.output_ready(job["driveFolderId"],jid,sid,name+".json"):
-            update(jid,phase="terminal_complete",remoteUncertain=False,needsRecovery=True)
-            break
-        update(jid,message="Đang chờ kết quả warm worker trên Drive.")
-        time.sleep(10)
-    else: raise RuntimeError("Warm session hết thời gian chờ; không tự gửi lại job.")
     out=JOBS/jid/("warm-output-"+uuid.uuid4().hex)
     mask,meta=transport.download_outputs(job["driveFolderId"],jid,out,
                 mask_name=name+".nii.gz",manifest_name=name+".json",session_id=sid)
@@ -645,6 +701,26 @@ def finish_warm(jid,transport,session):
         cid=job["caseId"];result=publish(CACHE,identity_for(cid,job["modelId"]),SAMPLES/(cid+".nii"),mask,meta,jid)
         fields=public_job(jid,cid,result,cached=False)
     update(jid,**fields,phase="complete",remoteUncertain=False,needsRecovery=False)
+
+def finish_warm(jid,transport,session):
+    job=job_snapshot(jid);custom=job.get("mode")=="custom";sid=session["session_id"]
+    name="prediction" if custom else job["caseId"]+"__"+job["modelId"].replace("-","_")
+    deadline=min(parse_utc(session["expires_at"])+timedelta(minutes=2),utc_now()+timedelta(hours=4))
+    while True:
+        error=transport.job_error(job["driveFolderId"],jid,sid)
+        if error:
+            if error.get("job_id")!=jid or error.get("session_id")!=sid:
+                raise RuntimeError("Warm error manifest không thuộc job; không gửi lại.")
+            update(jid,phase="terminal_failed",remoteUncertain=False,needsRecovery=False)
+            raise RuntimeError("Warm worker báo lỗi job; kiểm tra notebook 08.")
+        if transport.output_ready(job["driveFolderId"],jid,sid,name+".json"):
+            update(jid,phase="terminal_complete",remoteUncertain=False,needsRecovery=True)
+            break
+        if utc_now()>=deadline:
+            raise RuntimeError("Warm session hết thời gian chờ; không tự gửi lại job.")
+        update(jid,message="Đang chờ kết quả warm worker trên Drive.")
+        time.sleep(10)
+    retrieve_warm_output(jid,transport,session,name)
 
 def warm_worker(jid,cfg,resume=False):
     _,kernel,credential,root=cfg

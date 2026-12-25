@@ -3,6 +3,7 @@ import { Database, FlaskConical, FolderOpen, Upload, X } from 'lucide-react';
 import type { ActiveCase, DatasetSource, DerivedCaseMeta } from '../types';
 import { MODEL_PRESETS } from '../core/modelPresets';
 import type { LoadNiftiCasePayload } from '../state/useCaseStore';
+import { useModalAccessibility } from '../hooks/useModalAccessibility';
 
 type ModalTab = 'nifti' | 'derived' | 'synthetic';
 
@@ -27,6 +28,7 @@ export const OpenCaseModal: React.FC<OpenCaseModalProps> = ({
   onOpenSyntheticBothEmpty,
   onInjectSyntheticMask,
 }) => {
+  const { dialogRef, titleId } = useModalAccessibility(onClose);
   const [tab, setTab] = useState<ModalTab>(initialTab);
   const [ctFile, setCtFile] = useState<File | null>(null);
   const [gtFile, setGtFile] = useState<File | null>(null);
@@ -77,12 +79,12 @@ export const OpenCaseModal: React.FC<OpenCaseModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-lunglens-modal onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>
+          <h2 id={titleId}>
             <FolderOpen size={16} color="var(--text-primary)" /> Mở ca CT / Nạp dữ liệu
           </h2>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Đóng hộp thoại mở CT" title="Đóng">
             <X size={14} />
           </button>
         </div>
