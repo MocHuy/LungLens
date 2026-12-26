@@ -128,7 +128,7 @@ LungLens hỗ trợ ba đường lấy mask dự đoán:
                             case['native_affine']), f'{case_id}__mask.nii.gz')
    ```
 
-**Kiểm chứng hiện tại (26/12/2026):** 10 cặp CT/GT MSD-Lung đã được kiểm tra locally. Notebook 08 đã chạy đến Ready thật trên T4×2 với 5 checkpoint hoàn tất (SO Base/LCG/Tri-Planar, DO Base/LCG). DO Tri-Planar 06.2 chưa có checkpoint hoàn tất được pin nên không được chạy/đánh giá như model đã xong. Kết quả DO Base lịch sử trên **một ca test** `lung_014`: Dice **79,87%**, IoU **66,49%**. Đây không phải kết quả chạy warm mới và không đại diện cho cả tập test. Custom CT tải lên Drive/Kaggle vẫn **tắt** vì chưa xác minh R231 và ACL cross-notebook bằng quy trình thật.
+**Kiểm chứng hiện tại (26/12/2026):** 10 cặp CT/GT MSD-Lung đã được kiểm tra locally. Notebook 08 đã chạy đến Ready thật trên T4×2 với 5 checkpoint hoàn tất (SO Base/LCG/Tri-Planar, DO Base/LCG). 06.2 đã hoàn thành 350 epoch (best epoch 280); registry và Notebook 08 đã pin SHA-256 của best.pt theo metadata Drive. Cần khởi động Notebook 08 bản mới để kiểm chứng nạp đủ sáu model; chưa chạy inference thật với 06.2. Kết quả DO Base lịch sử trên **một ca test** `lung_014`: Dice **79,87%**, IoU **66,49%**. Đây không phải kết quả chạy warm mới và không đại diện cho cả tập test. Custom CT tải lên Drive/Kaggle vẫn **tắt** vì chưa xác minh R231 và ACL cross-notebook bằng quy trình thật.
 
 Chi tiết: [inference/README.md](inference/README.md).
 

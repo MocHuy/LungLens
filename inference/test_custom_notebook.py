@@ -55,7 +55,7 @@ class CustomNotebookTests(unittest.TestCase):
             for spec in MODELS.values() if spec["training_status"]=="completed"}
         # SO/DO base use identical model source but different role, checkpoint
         # and model IDs; these are bound independently in provenance metadata.
-        self.assertEqual(len(fingerprints),4)
+        self.assertEqual(len(fingerprints),5)
         function_source = {node.name: ast.get_source_segment(end,node) for node in tree.body
                            if isinstance(node,ast.FunctionDef)}
         self.assertIn("frozen_npz_whole_lung_pad16",end)
@@ -122,10 +122,21 @@ class CustomNotebookTests(unittest.TestCase):
                  ct_sha256=KNOWN_CT["lung_014"],prepared_case_sha256="c"*64,native_shape=[2,3,4],
                  native_affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]])
         self.assertEqual(validate_request(req,**args),req)
-        for patch in (dict(worker_sha256="d"*64),dict(job_folder_id="wrongFolder"),dict(model_id="do-student-triplanar"),
+        for patch in (dict(worker_sha256="d"*64),dict(job_folder_id="wrongFolder"),dict(model_id="unknown-model"),
                       dict(ct_sha256="e"*64),dict(native_shape=[2,3,0]),dict(expected_pipeline_sha256="f"*64)):
             with self.assertRaises(ValueError):
                 validate_request(dict(req,**patch),**args)
+        tri=MODELS["do-student-triplanar"]
+        self.assertEqual(tri["training_status"],"completed")
+        self.assertEqual(tri["checkpoint_sha256"],"821fb9a8563f55787dfd22b6c5d98a087bbef1b356267eae8cf572eef6ea60e9")
+        tri_pipeline=digest(dict(version="lunglens-nb08-v1",model_py_sha256=hashes[tri["module"]],
+              engine_py_sha256=hashes["engine.py"],preparation="frozen_npz_whole_lung_pad16",
+              compute="cuda_float16_autocast_mask_decoder",restore="linear_probability_native_affine_cval0_then_binary",threshold=.5))
+        tri_req=dict(req,model_id="do-student-triplanar",expected_checkpoint_sha256=tri["checkpoint_sha256"],
+                     expected_scientific_signature=tri["scientific_signature"],expected_pipeline_sha256=tri_pipeline)
+        self.assertEqual(validate_request(tri_req,**args),tri_req)
+        with self.assertRaises(ValueError):
+            validate_request(dict(tri_req,expected_checkpoint_sha256=spec["checkpoint_sha256"]),**args)
         custom_hash="a"*64
         custom=dict(req,mode="custom",case_id="custom-"+custom_hash[:24],ct_sha256=custom_hash,ct_file_id="inputFile12345",encoding="nii.gz",
                     expected_pipeline_sha256=custom_pipeline_sha256(hashes[spec["module"]],hashes["engine.py"],ct_hash),

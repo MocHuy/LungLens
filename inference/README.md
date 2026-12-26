@@ -8,7 +8,7 @@ LungLens là công cụ nghiên cứu SE374 để xem CT và so sánh mask, khô
 | --- | --- |
 | CT/GT MSD-Lung cục bộ | 10 cặp đọc từ dữ liệu mẫu, kiểm đúng shape/affine |
 | Drive private scope `drive.file` | Smoke thực tế upload/download 1 NIfTI tổng hợp 2×3×4 (448 bytes), xác minh ACL owner-only và SHA-256 PASS; folder test riêng đã dọn vào Trash |
-| Notebook 08 warm GPU | Phiên thật **Ready trên T4×2**, 5 checkpoint hoàn tất đã được nạp/chuẩn bị |
+| Notebook 08 warm GPU | Phiên thật **Ready trên T4×2**, 5 checkpoint hoàn tất đã được nạp/chuẩn bị trong phiên trước; 06.2 mới pin, chưa chạy phiên sáu model |
 | DO Base, `lung_014` | Mask dự đoán lịch sử thật của một ca test: Dice 79,87%, IoU 66,49%; không phải job warm mới hoặc kết quả cả tập test |
 | Job warm prepared từ web → mask | Có code và test mock; chưa xác minh job GPU thật end-to-end |
 | Custom CT (arbitrary local CT) | **Tắt** cho tới khi kiểm ACL cross-notebook và R231/native-grid thật; chưa upload CT thật |
@@ -109,7 +109,7 @@ LUNGLENS_CUSTOM_R231_VERIFIED=0
 | 05.2 | SO Student + Tri-Planar | Completed, pin đã xác minh |
 | 06 | DO Student Base | Completed, pin đã xác minh |
 | 06.1 | DO Student + LCG | Completed, pin đã xác minh |
-| 06.2 | DO Student + Tri-Planar | Chưa có checkpoint completed được pin; không khả dụng |
+| 06.2 | DO Student + Tri-Planar | Completed 350/350 epoch, best epoch 280; SHA-256 pin xác minh từ Drive, chưa chạy GPU thật |
 
 SO = Single Output, DO = Dual Output; Base/LCG/Tri-Planar là các kiến trúc khác nhau, không thay thế nhau. Mỗi mask gắn với model ID, checkpoint hash, scientific signature, pipeline hash và case hash. DO Base lịch sử trên `lung_014` là một ca test, không suy ra DO tốt hơn tất cả biến thể. Nếu dùng ca `lung_016` thuộc train thì chỉ demo, không xem như held-out test. So sánh model trên **cùng ca**, dùng chung GT và metric; đánh giá khoa học đầy đủ cần cùng split và nhiều ca, không chọn một ca đẹp.
 

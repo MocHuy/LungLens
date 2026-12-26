@@ -17,7 +17,7 @@
 - **Thư mục Drive dự án (`lung-tumor-3d` / `v2_three_datasets`):** **Đã đọc cấu trúc.**
   - Thư mục báo cáo tổng hợp `07` hiện còn trống.
   - `reports051` và `reports052` đã có file CSV/JSON đánh giá riêng trên 71 ca (mới đối chiếu `05.1` Dice `53.73%`, `05.2` Dice `55.09%`); **không có file NIfTI mask dự đoán** trong Drive `04_reports` hay `reports051–062`.
-  - `06.1` và `06.2` mới có metadata/progress (chưa có kết quả test).
+  - `06.1` và `06.2` đã hoàn tất train; chưa có kết quả test đồng nhất.
 - **Notebook 07 (`07-evaluate-and-compare-kaggle-t4x2.ipynb`):** **Đã đọc đầy đủ.**
   - Resample **probability map** từ lưới crop về lưới CT gốc (`native_shape`, `native_affine`, `order=1, cval=0`), sau đó cắt ngưỡng `THRESHOLD = 0.5`.
   - Mặc định chỉ xuất `07_test_summary.csv`, `07_paired_dice_iou.csv`, `07_comparison.json` — **không xuất NIfTI dự đoán**.

@@ -159,7 +159,7 @@ class InferenceTests(unittest.TestCase):
                 server.prepare_job(stage,"lung_014","a"*32,"owner/08-lunglens",model_id)
                 prepared=json.loads((stage/server.NOTEBOOK.name).read_text())
                 self.assertIn("EXPORT_MODEL_ID = "+repr(model_id),"".join(prepared["cells"][-1]["source"]))
-        self.assertEqual(len(keys),5)
+        self.assertEqual(len(keys),6)
 
     def test_http_cache_hit_and_restart_recovery_without_gpu(self):
         # Test fake tiny NIfTI protocol in a temporary folder, not real predictions.
@@ -190,7 +190,10 @@ class InferenceTests(unittest.TestCase):
                     self.assertEqual(catalog["cases"][0]["cachedModels"],["do-student"])
                     do_model=next(m for m in catalog["models"] if m["id"]=="do-student")
                     self.assertTrue(do_model["available"]);self.assertFalse(do_model["gpuAvailable"])
-                    self.assertFalse(next(m for m in catalog["models"] if m["id"]=="do-student-triplanar")["available"])
+                    tri_model=next(m for m in catalog["models"] if m["id"]=="do-student-triplanar")
+                    self.assertEqual(tri_model["trainingStatus"],"completed")
+                    self.assertFalse(tri_model["available"])
+                    self.assertFalse(tri_model["gpuAvailable"])
                     request={"caseId":"lung_014","ctSha256":sha,"geometry":{"shape":[2,3,4],"affine":np.eye(4).tolist()}}
                     req=urllib.request.Request(base+"/api/inference/do-student/jobs",data=json.dumps(request).encode(),headers={"Content-Type":"application/json"})
                     with urllib.request.urlopen(req) as resp:
