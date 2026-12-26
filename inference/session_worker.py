@@ -1,4 +1,4 @@
-"""Finite, owner-only Kaggle warm worker. All inputs are fixed manifests, never code."""
+"""Owner-only Kaggle warm worker. All inputs are fixed manifests, never code."""
 import hashlib
 import json
 import math
@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 PROTOCOL = "lunglens-warm-v1"
+HEARTBEAT_LEASE_SECONDS = 180
 FOLDER = "application/vnd.google-apps.folder"
 HEX64 = re.compile(r"[a-f0-9]{64}")
 HEX32 = re.compile(r"[a-f0-9]{32}")
@@ -201,11 +202,11 @@ def discover_private_root(api):
     return root_id
 
 def create_auto_session(api,*,max_minutes,initial_model,worker_sha):
-    """Discover only the app-owned root and create a one-time bounded session.
+    """Discover only the app-owned root and create a one-time session.
     This function is called only by the notebook's explicit Run All session mode.
     No raw CT, credentials, training records or arbitrary files are written here.
     """
-    if type(max_minutes) is not int or not 1<=max_minutes<=240 or not HEX64.fullmatch(worker_sha or ""):
+    if (max_minutes is not None and (type(max_minutes) is not int or max_minutes<1)) or not HEX64.fullmatch(worker_sha or ""):
         raise ValueError("Phiên tự động chưa hợp lệ.")
     root_id=discover_private_root(api)
     sid=uuid.uuid4().hex
@@ -223,9 +224,9 @@ def create_auto_session(api,*,max_minutes,initial_model,worker_sha):
         item=validate_existing(item)
         if active_session_blocker(item,probe.read_json(item["id"],"heartbeat.json"),now):
             raise RuntimeError("Đã có phiên LungLens đang chạy/khởi động. Dừng phiên đó trước.")
-    expires=(now+timedelta(minutes=max_minutes)).isoformat()
-    props=dict(lunglens_session=sid,purpose="warm-session",expires_utc=expires,
-               model_id=initial_model,max_minutes=str(max_minutes),worker_sha256=worker_sha,protocol_version=PROTOCOL)
+    expires=None if max_minutes is None else (now+timedelta(minutes=max_minutes)).isoformat()
+    props=dict(lunglens_session=sid,purpose="warm-session",expires_utc=expires or "until-stop",
+               model_id=initial_model,max_minutes=str(max_minutes) if max_minutes is not None else "until-stop",worker_sha256=worker_sha,protocol_version=PROTOCOL)
     created=api.files().create(body=dict(name="lunglens-session-"+sid,mimeType=FOLDER,parents=[root_id],appProperties=props),
                               fields="id").execute(num_retries=0)
     folder_id=created.get("id","")
@@ -246,7 +247,7 @@ def create_auto_session(api,*,max_minutes,initial_model,worker_sha):
         if hb is not None or (parse_time(item["createdTime"]),item["id"])<(parse_time(own["createdTime"]),folder_id):
             drive.write_json(folder_id,"heartbeat.json",dict(session_id=sid,protocol_version=PROTOCOL,worker_sha256=worker_sha,
                 status="error",loaded_model_id=None,active_job_id=None,prefetched_model_ids=[],resident_models={},
-                updated_at=iso_now(),expires_at=expires,message="Phiên khác đã bắt đầu trước."))
+                updated_at=iso_now(),expires_at=expires or (datetime.now(timezone.utc)+timedelta(seconds=HEARTBEAT_LEASE_SECONDS)).isoformat(),message="Phiên khác đã bắt đầu trước."))
             raise RuntimeError("Phiên LungLens khác đã được tạo trước.")
     record=dict(session_id=sid,root_id=root_id,folder_id=folder_id,model_id=initial_model,
         max_minutes=max_minutes,worker_sha256=worker_sha,protocol_version=PROTOCOL,
@@ -257,8 +258,8 @@ def create_auto_session(api,*,max_minutes,initial_model,worker_sha):
 def run_session(*, api_factory, root_id, session_folder_id, session_id, max_minutes, initial_model, registry,
                 runtime_hashes, custom_ct_sha, worker_file_sha, custom_pipeline_fn, warm_factory, prepared_runner, custom_runner):
     if (not DRIVE_ID.fullmatch(root_id or "") or not DRIVE_ID.fullmatch(session_folder_id or "") or
-        not HEX32.fullmatch(session_id or "") or type(max_minutes) is not int or not 1<=max_minutes<=240):
-        raise ValueError("Phiên 08 chưa được cấu hình hợp lệ (tối đa 240 phút).")
+        not HEX32.fullmatch(session_id or "") or (max_minutes is not None and (type(max_minutes) is not int or max_minutes<1))):
+        raise ValueError("Phiên 08 chưa được cấu hình hợp lệ.")
     worker_sha=worker_signature(runtime_hashes,custom_ct_sha,worker_file_sha,registry)
     drive=PrivateDrive(api_factory(),root_id,session_id,session_folder_id)
     drive.check_session()
@@ -271,15 +272,25 @@ def run_session(*, api_factory, root_id, session_folder_id, session_id, max_minu
     if record is None:
         # Legacy explicit/manual folder config remains optional; establish
         # exactly the same immutable session manifest before first heartbeat.
-        record=dict(expected,created_at=now.isoformat(),expires_at=(now+timedelta(minutes=max_minutes)).isoformat())
+        record=dict(expected,created_at=now.isoformat(),expires_at=None if max_minutes is None else (now+timedelta(minutes=max_minutes)).isoformat())
         drive.write_json(session_folder_id,"session.json",record)
     if not isinstance(record,dict) or set(record)!=set(expected)|{"created_at","expires_at"} or any(record.get(k)!=v for k,v in expected.items()):
         raise ValueError("Session manifest khác notebook đã pin.")
-    created=parse_time(record["created_at"]);expiry=parse_time(record["expires_at"])
-    if not created<=now+timedelta(seconds=15) or not now<expiry<=created+timedelta(minutes=max_minutes,seconds=15):
-        raise ValueError("Session manifest hết hạn hoặc duration không hợp lệ.")
-    expires_at=expiry.isoformat()
-    deadline=time.monotonic()+(expiry-now).total_seconds()
+    created=parse_time(record["created_at"])
+    if created>now+timedelta(seconds=15):
+        raise ValueError("Session manifest timestamp không hợp lệ.")
+    if max_minutes is None:
+        if record["expires_at"] is not None:
+            raise ValueError("Session không giới hạn phải có expires_at null.")
+        expires_at=None
+        deadline=None
+    else:
+        expiry=parse_time(record["expires_at"])
+        if not now<expiry<=created+timedelta(minutes=max_minutes,seconds=15):
+            raise ValueError("Session manifest hết hạn hoặc duration không hợp lệ.")
+        expires_at=expiry.isoformat()
+        deadline=time.monotonic()+(expiry-now).total_seconds()
+    lease_deadline=time.monotonic()+HEARTBEAT_LEASE_SECONDS
     lock=threading.Lock()
     stop=threading.Event(); finish=threading.Event()
     current={"status":"loading","loaded_model_id":None,"active_job_id":None,
@@ -287,21 +298,28 @@ def run_session(*, api_factory, root_id, session_folder_id, session_id, max_minu
     def update(**values):
         with lock: current.update(values)
     def heartbeat(d):
+        nonlocal lease_deadline
+        sent=time.monotonic()
+        if deadline is None and sent>=lease_deadline:
+            stop.set()
+        stamp=datetime.now(timezone.utc)
         with lock:
             payload=dict(current)
         if stop.is_set() and payload["status"] not in ("stopped","error"):
             payload["status"]="stopping"
         payload.update(session_id=session_id,protocol_version=PROTOCOL,worker_sha256=worker_sha,
-                       updated_at=iso_now(),expires_at=expires_at)
+                       updated_at=stamp.isoformat(),expires_at=expires_at or (stamp+timedelta(seconds=HEARTBEAT_LEASE_SECONDS)).isoformat())
         d.check_session()
         d.write_json(session_folder_id,"heartbeat.json",payload,replace=True)
+        if deadline is None:
+            lease_deadline=sent+HEARTBEAT_LEASE_SECONDS
     def check_stop(d):
         value=d.read_json(session_folder_id,"stop.json")
         if value is not None:
             if value!={"session_id":session_id,"protocol_version":PROTOCOL}:
                 raise ValueError("Stop manifest không hợp lệ.")
             stop.set()
-        if time.monotonic()>=deadline:
+        if (deadline is not None and time.monotonic()>=deadline) or (deadline is None and time.monotonic()>=lease_deadline):
             stop.set()
     def pump():
         # Google API clients are not thread safe: dedicated service per thread.

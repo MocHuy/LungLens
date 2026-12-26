@@ -20,6 +20,44 @@ def ready_heartbeat(session):
             "updated_at":utc_now().isoformat(),"expires_at":(utc_now()+timedelta(hours=1)).isoformat()}
 
 class WarmTests(unittest.TestCase):
+    def test_unlimited_session_valid_after_twelve_hours_and_expired_lease_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory);fake=FakeDrive();transport=transport_for(fake)
+            with patch.multiple(server,WARM_SESSION=root/"session.json",JOBS=root/"jobs",jobs={},_warm_status_memo={}),patch.object(server,"warm_enabled",return_value=True),patch.object(server,"drive_config",return_value=((root/"unused.json",ROOT_ID),None)),patch.object(server.DriveTransport,"from_oauth_file",return_value=transport),patch.object(server,"cli_call") as cli:
+                now=utc_now()
+                old=session_record("a"*32,ROOT_ID,"placeholder","do-student",None)
+                old["created_at"]=(now-timedelta(hours=12)).isoformat()
+                fid=transport.create_session_folder(old["session_id"],old["expires_at"]);old["folder_id"]=fid
+                transport.write_session_manifest(fid,old["session_id"],{k:v for k,v in old.items() if k!="stop_requested"})
+                hb=ready_heartbeat(old);hb.update(updated_at=now.isoformat(),expires_at=(now+timedelta(seconds=180)).isoformat())
+                fake.add({"name":"heartbeat.json","parents":[fid]},json.dumps(hb).encode())
+                self.assertEqual(validate_heartbeat(old,hb,now=now)["status"],"ready")
+                result=server.warm_status(force=True)
+                self.assertTrue(result["ready"],result)
+                self.assertIsNone(result["maxMinutes"])
+                self.assertEqual(result["expiresAt"],hb["expires_at"])
+                with self.assertRaises(ValueError):
+                    validate_heartbeat(old,hb,now=now+timedelta(minutes=4))
+                with self.assertRaises(ValueError):
+                    validate_heartbeat(old,dict(hb,expires_at=(now+timedelta(hours=1)).isoformat()),now=now)
+                # A fresh session may take over after the old worker's lease is gone.
+                stale=now-timedelta(minutes=4)
+                dead=dict(hb,updated_at=stale.isoformat(),expires_at=(stale+timedelta(seconds=180)).isoformat())
+                self.assertFalse(__import__("session_worker").active_session_blocker(
+                    {"appProperties":{"lunglens_session":old["session_id"]}},dead,now))
+                # Simulate the expiry of the old session as observed four minutes later.
+                with patch.object(server,"utc_now",return_value=now+timedelta(minutes=4)),patch("warm_session.utc_now",return_value=now+timedelta(minutes=4)):
+                    rec=session_record("b"*32,ROOT_ID,"placeholder","do-student",None)
+                    fid2=transport.create_session_folder(rec["session_id"],rec["expires_at"]);rec["folder_id"]=fid2
+                    transport.write_session_manifest(fid2,rec["session_id"],{k:v for k,v in rec.items() if k!="stop_requested"})
+                    later=now+timedelta(minutes=4)
+                    hb2=ready_heartbeat(rec);hb2.update(updated_at=later.isoformat(),expires_at=(later+timedelta(seconds=180)).isoformat())
+                    fake.add({"name":"heartbeat.json","parents":[fid2]},json.dumps(hb2).encode())
+                    result=server.warm_status(force=True)
+                    self.assertTrue(result["ready"],result)
+                    self.assertEqual(result["sessionId"],rec["session_id"])
+                cli.assert_not_called()
+
     def test_heartbeat_validation_and_no_batch_fallback(self):
         session=session_record("a"*32,ROOT_ID,"mock-session-id","do-student",120)
         heartbeat=ready_heartbeat(session)

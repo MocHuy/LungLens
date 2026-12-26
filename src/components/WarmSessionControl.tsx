@@ -79,7 +79,7 @@ export const WarmSessionControl:React.FC=()=>{
         <a className="btn-secondary" href={KAGGLE_NOTEBOOK_URL} target="_blank" rel="noopener noreferrer"><ExternalLink size={13}/> Mở 08 — LungLens</a>
       </div>}
       {!capability?.available && !active && <span className="muted-box">{status?.reason||capability?.reason||'Đang chờ dịch vụ phiên GPU.'}</span>}
-      {status?.sessionId&&<span className="muted-box">Phiên: <code>{status.sessionId.slice(0,8)}…</code>{status.expiresAt && <> · Hết hạn {new Date(status.expiresAt).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})}</>}</span>}
+      {status?.sessionId&&<span className="muted-box">Phiên: <code>{status.sessionId.slice(0,8)}…</code>{status.maxMinutes===null ? ' · Chờ tới khi Kaggle dừng' : status.expiresAt && <> · Hết hạn {new Date(status.expiresAt).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})}</>}</span>}
       {!!residents.length&&<div className="warm-residents"><span className="muted-box">Mô hình hiện đang nạp</span>{residents.map(([id,device])=><div key={id}><span>{models.find(m=>m.id===id)?.label||id}</span><code>{device}</code></div>)}</div>}
       {status?.message&&<span className="muted-box" role="status">{status.message}</span>}
       {status?.status==='expired'&&<span className="muted-box">Phiên hết hạn. Kiểm tra notebook Kaggle đã dừng trước khi chuẩn bị phiên khác.</span>}

@@ -195,7 +195,7 @@ class DriveTransport:
             if len(existing)!=1: raise ValueError("Folder session bị trùng.")
             fid=valid_id(existing[0]["id"]);self.assert_session_folder(fid,session_id);return fid
         meta=self.service.files().create(body={"name":name,"mimeType":FOLDER_MIME,
-            "parents":[self.root_id],"appProperties":{"lunglens_session":session_id,"purpose":"warm-session","expires_utc":expires_at}},
+            "parents":[self.root_id],"appProperties":{"lunglens_session":session_id,"purpose":"warm-session","expires_utc":expires_at or "until-stop"}},
             fields="id").execute(num_retries=0)
         fid=valid_id(meta["id"]);self.assert_session_folder(fid,session_id);return fid
 

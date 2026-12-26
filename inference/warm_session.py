@@ -11,7 +11,7 @@ from model_registry import MODELS
 
 HERE=Path(__file__).resolve().parent
 PROTOCOL_VERSION="lunglens-warm-v1"
-MAX_SESSION_MINUTES=240
+HEARTBEAT_LEASE_SECONDS=180
 HEARTBEAT_MAX_AGE_SECONDS=90
 
 def utc_now():return datetime.now(timezone.utc)
@@ -34,13 +34,14 @@ def worker_sha256():
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 def session_record(session_id,root_id,folder_id,model_id,minutes,worker=None):
-    if not re.fullmatch(r"[a-f0-9]{32}",session_id) or type(minutes) is not int or not 1<=minutes<=MAX_SESSION_MINUTES:
+    if not re.fullmatch(r"[a-f0-9]{32}",session_id) or (minutes is not None and (type(minutes) is not int or minutes<1)):
         raise ValueError("Warm session ID/duration không hợp lệ.")
     if model_id not in MODELS or MODELS[model_id]["training_status"]!="completed":
         raise ValueError("Model preload chưa có checkpoint hoàn tất.")
+    now=utc_now()
     return {"session_id":session_id,"root_id":root_id,"folder_id":folder_id,
             "model_id":model_id,"max_minutes":minutes,"worker_sha256":worker or worker_sha256(),
-            "protocol_version":PROTOCOL_VERSION,"created_at":utc_now().isoformat(),"expires_at":(utc_now()+timedelta(minutes=minutes+15)).isoformat(),
+            "protocol_version":PROTOCOL_VERSION,"created_at":now.isoformat(),"expires_at":None if minutes is None else (now+timedelta(minutes=minutes+15)).isoformat(),
             "stop_requested":False}
 
 def save_session(path,record):
@@ -71,7 +72,7 @@ def validate_heartbeat(session,heartbeat,ready=True,now=None):
         raise ValueError("Heartbeat quá cũ/không hợp lệ; không gửi job.")
     # Notebook starts manually after local preparation, so allow its expiry only
     # within the local deadline plus a short clock tolerance.
-    if now>=expires or now>=parse_utc(session["expires_at"]) or expires>parse_utc(session["expires_at"])+timedelta(minutes=2):
+    if now>=expires or not valid_heartbeat_expiry(session,updated,expires) or (session["expires_at"] is not None and now>=parse_utc(session["expires_at"])):
         raise ValueError("Warm session đã hết hạn.")
     status=heartbeat.get("status")
     if status not in ("ready","loading","running","stopping","stopped","error"):
@@ -83,6 +84,11 @@ def validate_heartbeat(session,heartbeat,ready=True,now=None):
     if ready and (heartbeat.get("loaded_model_id") not in MODELS or MODELS[heartbeat["loaded_model_id"]]["training_status"]!="completed"):
         raise ValueError("Heartbeat không có model hợp lệ.")
     return heartbeat
+
+def valid_heartbeat_expiry(session,updated,expires):
+    if session["max_minutes"] is None:
+        return session["expires_at"] is None and updated < expires <= updated+timedelta(seconds=HEARTBEAT_LEASE_SECONDS+15)
+    return session["expires_at"] is not None and expires<=parse_utc(session["expires_at"])+timedelta(minutes=2)
 
 def validate_session_manifest(record,root_id,folder_id,session_id,now=None):
     now=now or utc_now()
@@ -96,8 +102,14 @@ def validate_session_manifest(record,root_id,folder_id,session_id,now=None):
     model=MODELS.get(record["model_id"])
     if not model or model["training_status"]!="completed":raise ValueError("Model preload chưa hoàn tất.")
     minutes=record["max_minutes"]
-    if type(minutes) is not int or not 1<=minutes<=MAX_SESSION_MINUTES:raise ValueError("Session duration sai.")
-    created=parse_utc(record["created_at"]);expires=parse_utc(record["expires_at"])
-    if created>now+timedelta(seconds=30) or expires<=created or expires>created+timedelta(minutes=minutes+16):
+    created=parse_utc(record["created_at"])
+    if created>now+timedelta(seconds=30):
         raise ValueError("Session manifest timestamp không hợp lệ.")
+    if minutes is None:
+        if record["expires_at"] is not None:raise ValueError("Session không giới hạn có timestamp sai.")
+    else:
+        if type(minutes) is not int or minutes<1:raise ValueError("Session duration sai.")
+        expires=parse_utc(record["expires_at"])
+        if expires<=created or expires>created+timedelta(minutes=minutes+16):
+            raise ValueError("Session manifest timestamp không hợp lệ.")
     return record

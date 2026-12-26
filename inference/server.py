@@ -22,7 +22,7 @@ from model_registry import MODELS
 from custom_ct import validate_native_ct, MAX_BYTES, R231_WEIGHT_SHA_PREFIX
 from custom_cache import make_custom_identity,key_for as custom_key,checked_geometry,lookup_custom,publish_custom
 from drive_transport import DriveTransport, valid_id
-from warm_session import PROTOCOL_VERSION,worker_sha256,session_record,save_session,load_session,validate_heartbeat,parse_utc,utc_now,MAX_SESSION_MINUTES,validate_session_manifest
+from warm_session import PROTOCOL_VERSION,worker_sha256,session_record,save_session,load_session,validate_heartbeat,parse_utc,utc_now,valid_heartbeat_expiry,validate_session_manifest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -129,7 +129,7 @@ def discover_warm(force=False):
         if not force and old and time.monotonic()-old[0]<8:return dict(old[1])
         transport=DriveTransport.from_oauth_file(*drive)
         now=utc_now()
-        cutoff=(now-timedelta(hours=5)).isoformat()
+        cutoff=(now-timedelta(hours=24)).isoformat()
         records=transport.list_warm_sessions(cutoff)
         prior=load_session(WARM_SESSION)
         candidates=[];stale=[];conflicts=[];terminal=None
@@ -147,7 +147,7 @@ def discover_warm(force=False):
             try: validate_session_manifest(manifest,drive[1],fid,sid,now)
             except (ValueError,KeyError,TypeError):
                 conflicts.append("Session manifest khác giao thức/private root.");continue
-            if parse_utc(manifest["expires_at"])<=now:continue
+            if manifest["expires_at"] is not None and parse_utc(manifest["expires_at"])<=now:continue
             heartbeat=transport.heartbeat(fid,sid)
             if not heartbeat:
                 age=(now-parse_utc(manifest["created_at"])).total_seconds()
@@ -161,6 +161,13 @@ def discover_warm(force=False):
             if status in ("stopped","error"):
                 if prior and prior.get("session_id")==sid:terminal=(manifest,heartbeat)
                 continue
+            # A dead unbounded worker's expired lease must not block a new session.
+            if manifest["max_minutes"] is None:
+                try:
+                    expiry=parse_utc(heartbeat["expires_at"])
+                    updated=parse_utc(heartbeat["updated_at"])
+                    if valid_heartbeat_expiry(manifest,updated,expiry) and expiry<=now:continue
+                except (KeyError,ValueError,TypeError):pass
             try:validate_heartbeat(dict(manifest,stop_requested=False),heartbeat,ready=False,now=now)
             except (ValueError,KeyError,TypeError):
                 stale.append("Heartbeat đã cũ hoặc sai thời hạn.");continue
@@ -218,7 +225,7 @@ def warm_status(force=False):
     if not session or not heartbeat:return base
     base.update(sessionId=session["session_id"],sessionRootId=session["root_id"],sessionFolderId=session["folder_id"],
                 maxMinutes=session["max_minutes"],modelId=session["model_id"],workerSha256=session["worker_sha256"],
-                expiresAt=session["expires_at"],protocolVersion=session["protocol_version"])
+                expiresAt=heartbeat["expires_at"] if session["max_minutes"] is None else session["expires_at"],protocolVersion=session["protocol_version"])
     resident=heartbeat.get("resident_models",{})
     if not isinstance(resident,dict):resident={}
     resident={k:v for k,v in resident.items() if k in MODELS and v in ("cpu","cuda:0","cuda:1")}
@@ -676,7 +683,7 @@ def recover_retired_warm_jobs(transport,current_sid,fingerprint):
                 updated=parse_utc(heartbeat["updated_at"]);expiry=parse_utc(heartbeat["expires_at"])
                 created=parse_utc(manifest["created_at"])
                 if (updated<created-timedelta(seconds=15) or updated>now+timedelta(seconds=15)
-                    or expiry<=created or expiry>parse_utc(manifest["expires_at"])+timedelta(minutes=2)):continue
+                    or expiry<=created or not valid_heartbeat_expiry(manifest,updated,expiry)):continue
                 # Recheck output after observing terminal state (manifest could
                 # have been published between the first check and termination).
                 if transport.output_ready(job_folder,jid,sid,name+".json"):
@@ -705,7 +712,10 @@ def retrieve_warm_output(jid,transport,session,name):
 def finish_warm(jid,transport,session):
     job=job_snapshot(jid);custom=job.get("mode")=="custom";sid=session["session_id"]
     name="prediction" if custom else job["caseId"]+"__"+job["modelId"].replace("-","_")
-    deadline=min(parse_utc(session["expires_at"])+timedelta(minutes=2),utc_now()+timedelta(hours=4))
+    # Per-job wait bound, not a GPU session stop.
+    deadline=utc_now()+timedelta(hours=4)
+    if session["expires_at"] is not None:
+        deadline=min(parse_utc(session["expires_at"])+timedelta(minutes=2),deadline)
     while True:
         error=transport.job_error(job["driveFolderId"],jid,sid)
         if error:
@@ -716,8 +726,14 @@ def finish_warm(jid,transport,session):
         if transport.output_ready(job["driveFolderId"],jid,sid,name+".json"):
             update(jid,phase="terminal_complete",remoteUncertain=False,needsRecovery=True)
             break
+        if session["max_minutes"] is None:
+            heartbeat=transport.heartbeat(session["folder_id"],sid)
+            try:
+                validate_heartbeat(dict(session,stop_requested=False),heartbeat,ready=False)
+            except (ValueError,KeyError,TypeError):
+                raise RuntimeError("Mất heartbeat Kaggle khi chờ job; không tự gửi lại job.") from None
         if utc_now()>=deadline:
-            raise RuntimeError("Warm session hết thời gian chờ; không tự gửi lại job.")
+            raise RuntimeError("Warm job hết thời gian chờ; không tự gửi lại job.")
         update(jid,message="Đang chờ kết quả warm worker trên Drive.")
         time.sleep(10)
     retrieve_warm_output(jid,transport,session,name)
@@ -738,7 +754,7 @@ def warm_worker(jid,cfg,resume=False):
         assert_warm_model(heartbeat,job["modelId"])
         if not job.get("driveFolderId"):
             update(jid,phase="warm_staging",needsRecovery=True,message="Đang chuẩn bị folder job private cho warm worker.")
-            folder=transport.create_job_folder(jid,session["expires_at"],session_id=sid)
+            folder=transport.create_job_folder(jid,session["expires_at"] or (utc_now()+timedelta(hours=24)).isoformat(),session_id=sid)
             update(jid,driveFolderId=folder,warmSessionId=sid)
             job=job_snapshot(jid)
         else: transport.assert_job_folder(job["driveFolderId"],jid,sid)
@@ -948,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
         if not drive:return self.respond(503,{"error":reason})
         try:
             body=self.read_json()
-            model=body.get("modelId","do-student");minutes=body.get("maxMinutes",120)
+            model=body.get("modelId","do-student");minutes=body.get("maxMinutes")
             fingerprint=worker_sha256()
             existing=discover_warm(force=True)
             if existing.get("status") not in ("prepared","stopped"):
@@ -961,11 +977,14 @@ class Handler(BaseHTTPRequestHandler):
                 if any(j["status"] not in ("failed","succeeded") or j.get("needsRecovery") or j.get("remoteUncertain") for j in jobs.values()):
                     return self.respond(409,{"error":"Có job cũ chưa xử lý; không chuẩn bị session khác."})
                 transport=DriveTransport.from_oauth_file(*drive)
-                if old and utc_now()<parse_utc(old["expires_at"]):
+                if old and (old["expires_at"] is None or utc_now()<parse_utc(old["expires_at"])):
                     heartbeat=transport.heartbeat(old["folder_id"],old["session_id"])
-                    if not heartbeat or heartbeat.get("status") not in ("stopped","error"):
-                        return self.respond(409,{"error":"Warm session cũ chưa dừng xác nhận."})
-                    validate_heartbeat(dict(old,stop_requested=False),heartbeat,ready=False)
+                    if old["max_minutes"] is None and heartbeat and heartbeat.get("session_id")==old["session_id"] and heartbeat.get("worker_sha256")==old["worker_sha256"] and valid_heartbeat_expiry(old,parse_utc(heartbeat["updated_at"]),parse_utc(heartbeat["expires_at"])) and parse_utc(heartbeat["expires_at"])<=utc_now():
+                        pass
+                    else:
+                        if not heartbeat or heartbeat.get("status") not in ("stopped","error"):
+                            return self.respond(409,{"error":"Warm session cũ chưa dừng xác nhận."})
+                        validate_heartbeat(dict(old,stop_requested=False),heartbeat,ready=False)
                 folder_id=transport.create_session_folder(sid,record["expires_at"])
                 record["folder_id"]=folder_id
                 transport.write_session_manifest(folder_id,sid,{k:v for k,v in record.items() if k!="stop_requested"})

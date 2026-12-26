@@ -15,7 +15,7 @@ export interface WarmSessionStatus {
   sessionRootId?: string;
   sessionFolderId?: string;
   workerSha256?: string;
-  maxMinutes?: number;
+  maxMinutes?: number | null;
   protocolVersion?: string;
   message?: string;
   reason?: string;

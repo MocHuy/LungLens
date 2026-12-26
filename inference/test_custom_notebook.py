@@ -76,6 +76,7 @@ class CustomNotebookTests(unittest.TestCase):
         self.assertIn("torch.cuda.mem_get_info",end)
         self.assertIn("warm.preload_model",worker.decode())
         self.assertIn('INFERENCE_MODE = "session"',end)
+        self.assertIn("SESSION_MAX_MINUTES = None",end)
         self.assertIn("create_auto_session",function_source["run_warm_session"])
 
     def test_public_storage_template_requires_private_config_and_materializes_mapping(self):
@@ -166,6 +167,22 @@ class CustomNotebookTests(unittest.TestCase):
         self.assertEqual(record["worker_sha256"],sha)
         self.assertEqual(record["session_id"],sid)
         self.assertEqual(sw.parse_time(record["expires_at"])-sw.parse_time(record["created_at"]),timedelta(minutes=120))
+
+    def test_auto_unlimited_session_manifest(self):
+        root="rootMockId123";folder="sessionMockId123";sid="a"*32;sha="b"*64
+        now=datetime.now(timezone.utc)
+        api=Mock()
+        api.files.return_value.create.return_value.execute.return_value={"id":folder}
+        private=Mock()
+        private.children.side_effect=[[],[{"id":folder}]]
+        private.check.return_value={"id":folder,"createdTime":now.isoformat()}
+        with patch.object(sw,"discover_private_root",return_value=root),patch.object(sw,"PrivateDrive",return_value=private),patch.object(sw.uuid,"uuid4",return_value=Mock(hex=sid)),patch.object(sw.time,"sleep"):
+            self.assertEqual(sw.create_auto_session(api,max_minutes=None,initial_model="do-student",worker_sha=sha),(root,folder,sid))
+        record=private.write_json.call_args.args[2]
+        self.assertIsNone(record["max_minutes"])
+        self.assertIsNone(record["expires_at"])
+        props=api.files.return_value.create.call_args.kwargs["body"]["appProperties"]
+        self.assertEqual(props["expires_utc"],"until-stop")
 
     def test_auto_root_ambiguity_and_fresh_session_rejected_mock(self):
         api=Mock();api.files.return_value.list.return_value.execute.return_value={"files":[{"id":"mockRootId123"},{"id":"mockRootId456"}]}
